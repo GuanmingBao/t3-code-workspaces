@@ -1,0 +1,785 @@
+diff --git a/apps/web/src/commandPaletteBus.ts b/apps/web/src/commandPaletteBus.ts
+index 7032c1a7ad644403f7d3a8ef8373f40cfe1d7196..dcf94296c1a153963d0a718214d4743012f6c4de 100644
+--- a/apps/web/src/commandPaletteBus.ts
++++ b/apps/web/src/commandPaletteBus.ts
+@@ -13,6 +13,7 @@ export interface CommandPaletteLinkedThreads {
+ }
+ 
+ export interface CommandPaletteOpenDetail {
++  readonly workspace?: import("./components/workspaces/groups").Destination;
+   readonly open?: "add-project" | "new-thread-in";
+   /** With add-project: the draft the new project is picked for. */
+   readonly draftId?: DraftId | null;
+@@ -29,6 +30,7 @@ export function openCommandPalette(detail: CommandPaletteOpenDetail = {}): void
+   } else if (detail.open === "add-project") {
+     dispatchCommandPalette({
+       _tag: "OpenAddProject",
++      ...(detail.workspace ? { workspace: detail.workspace } : {}),
+       ...(detail.draftId ? { draftId: detail.draftId } : {}),
+     });
+   } else if (detail.query !== undefined) {
+diff --git a/apps/web/src/components/ChatView.logic.test.ts b/apps/web/src/components/ChatView.logic.test.ts
+index c938de868d0890e77761c25988938ebe1c87362a..c7b33baa42dec1876ec9a1517cce385020e4329b 100644
+--- a/apps/web/src/components/ChatView.logic.test.ts
++++ b/apps/web/src/components/ChatView.logic.test.ts
+@@ -1,3 +1,4 @@
++import { agentLaunchTitle } from "./chat/agentLaunchTitle";
+ import { deriveRevertTurnCountByUserMessageId } from "../session-logic";
+ import { findRevertCheckpoint } from "@t3tools/client-runtime/state/thread-checkpoints";
+ import { rewindFileRestore } from "@t3tools/client-runtime/state/thread-repositories";
+@@ -1057,6 +1058,21 @@ describe("snapshotComposerSend", () => {
+     replyTo: null,
+   });
+ 
++  it("names a new desktop agent from one line without editing the outgoing message", () => {
++    const snapshot = snapshotComposerSend(contents("  \n  工作区拖动  \r\n保留项目归属"));
++    const original = snapshot.messageText;
++    expect(agentLaunchTitle(snapshot, true)).toEqual({ title: "工作区拖动", generation: {} });
++    expect(agentLaunchTitle(snapshot, true, "自定义标题")).toEqual({
++      title: "自定义标题",
++      generation: {},
++    });
++    expect(snapshot.messageText).toBe(original);
++    expect(snapshot.messageText).toContain("保留项目归属");
++    expect(agentLaunchTitle(snapshot, false).generation).toEqual({
++      titleSeed: "工作区拖动 保留项目归属",
++    });
++  });
++
+   it("keeps the first line's indentation of a multi-line message", () => {
+     const fragment = '    if ready:\n        print("go")';
+     expect(snapshotComposerSend(contents(`\n  \n${fragment}\n\n`)).messageText).toBe(fragment);
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index 43b91ff6ec8c655dbd9440e3e9714e9b5930aa67..d5d4f6a6f9cb24a280056ddddf6a82602b0d975d 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -363,6 +363,9 @@ import { NativeChildWorkDialog } from "./chat/NativeChildWorkDialog";
+ import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
+ import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
+ import { resolveScrollToEndClearance } from "./composerFooterLayout";
++import { SIDEBAR_MOBILE_QUERY } from "./ui/sidebar";
++import { useReportWorkspaceSend } from "./workspaces/agentStatus";
++import { AgentTabs } from "./workspaces/AgentTabs";
+ import { ChatHeader } from "./chat/ChatHeader";
+ import { useSideChat } from "./chat/useSideChat";
+ import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
+@@ -916,6 +919,15 @@ export default function ChatView(props: ChatViewProps) {
+   }, [isWorkspaceFileDragActive, view]);
+   const prefersPlanSidebarSheet = useRightPanelSheetLayout();
+   const isMobileViewport = useMediaQuery("max-sm");
++  const mobileSidebar = useMediaQuery(SIDEBAR_MOBILE_QUERY);
++  // An explicitly maximized side chat uses its native main-view controls.
++  // Never persist it as the active workspace tab, even when opened by a deep link.
++  const workspaceDesktop =
++    isElectron &&
++    !mobileSidebar &&
++    !poppedOut &&
++    !embedded &&
++    serverThread?.lineage.sideChat !== true;
+   // Focusing the composer without a tap raises the on-screen keyboard on touch devices.
+   const isCoarsePointer = useMediaQuery({ pointer: "coarse" });
+   const [workspaceLayoutElement, setWorkspaceLayoutElement] = useState<HTMLDivElement | null>(null);
+@@ -1442,6 +1454,10 @@ export default function ChatView(props: ChatViewProps) {
+       ? draftFallback.selection
+       : activeProjectSettings.settings.defaultModelSelection;
+   const handleNewThreadInActiveProject = () => {
++    if (workspaceDesktop && activeProjectRef) {
++      void handleNewThread(activeProjectRef, { freshTab: true });
++      return;
++    }
+     startNewThreadForProject(activeProjectRef, handleNewThread);
+   };
+   const handleNewThreadInActiveProjectStable = useStableCallback(handleNewThreadInActiveProject);
+@@ -1759,6 +1775,10 @@ export default function ChatView(props: ChatViewProps) {
+     activePendingUserInput: activePendingUserInput?.requestId ?? null,
+     threadError,
+   });
++  useReportWorkspaceSend(
++    routeThreadKey,
++    workspaceDesktop && !backgroundSubmissionPending ? localDispatchStartedAt : null,
++  );
+   const optimisticCompactionMessage = optimisticUserMessages.at(-1);
+   const latestServerUserItem = serverVisibleTurnItems.findLast(
+     (row) => row.item.type === "user_message",
+@@ -4036,6 +4056,7 @@ export default function ChatView(props: ChatViewProps) {
+             {!rightPanelControlsAtRoot && !rightPanelControlsInPanel ? panelLayoutControls : null}
+             {inlineRightPanelOwnsTitleBar ? threadPanelHeaderControl : null}
+             <ChatHeader
++              projectPathOnly={workspaceDesktop && !!activeProjectRef}
+               activeThreadEnvironmentId={activeThread.environmentId}
+               activeThreadId={activeThread.id}
+               isServerThread={isServerThread}
+@@ -4058,6 +4079,9 @@ export default function ChatView(props: ChatViewProps) {
+             />
+           </header>
+         )}
++        {workspaceDesktop && activeProjectRef ? (
++          <AgentTabs project={activeProjectRef} id={activeThread.id} title={activeThread.title} />
++        ) : null}
+ 
+         <div className="relative flex min-h-0 min-w-0 flex-1">
+           <ThreadFindCanvas
+diff --git a/apps/web/src/components/CommandPalette.logic.ts b/apps/web/src/components/CommandPalette.logic.ts
+index 9e0558ee4b447ef60196ef7b7694a93bc4e0fa98..b65987265e7d1261e4c7d927eb3a60e2be5ec3cd 100644
+--- a/apps/web/src/components/CommandPalette.logic.ts
++++ b/apps/web/src/components/CommandPalette.logic.ts
+@@ -1,3 +1,4 @@
++import type { Destination } from "./workspaces/groups";
+ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+ import {
+   foldSearchQuery,
+@@ -94,6 +95,7 @@ export type CommandPaletteOpenIntent =
+   | { readonly kind: "change-workspace-folder"; readonly target: WorkspaceFolderPickerTarget }
+   | {
+       readonly kind: "add-project";
++      readonly workspace?: Destination;
+       /** The draft a project is being picked for; one with user content moves to it. */
+       readonly draftId?: DraftId;
+     }
+@@ -122,7 +124,11 @@ export type CommandPaletteUiAction =
+       readonly query: string;
+       readonly linkedThreads?: CommandPaletteLinkedThreads;
+     }
+-  | { readonly _tag: "OpenAddProject"; readonly draftId?: DraftId }
++  | {
++      readonly _tag: "OpenAddProject";
++      readonly workspace?: Destination;
++      readonly draftId?: DraftId;
++    }
+   | { readonly _tag: "OpenNewThreadIn" }
+   | { readonly _tag: "OpenWorkspaceFolder"; readonly target: WorkspaceFolderPickerTarget }
+   | { readonly _tag: "OpenChangeTheme" }
+@@ -185,6 +191,7 @@ export function reduceCommandPaletteUiState(
+     case "OpenAddProject":
+       return openWithIntent({
+         kind: "add-project",
++        ...(action.workspace ? { workspace: action.workspace } : {}),
+         ...(action.draftId ? { draftId: action.draftId } : {}),
+       });
+     case "OpenWorkspaceFolder":
+diff --git a/apps/web/src/components/CommandPalette.tsx b/apps/web/src/components/CommandPalette.tsx
+index 0168e41fbd62947d7be6be9affd046f2529da76a..f634353064ade92624990de5502579a5fcc408f0 100644
+--- a/apps/web/src/components/CommandPalette.tsx
++++ b/apps/web/src/components/CommandPalette.tsx
+@@ -1,3 +1,6 @@
++import { isElectron } from "../env";
++import { assignNewProject, revealLocalProject, useProjectNames } from "./workspaces/groups";
++import { projectKey } from "./workspaces/workspace";
+ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+ import { msg, T, useGT, useMessages, Var } from "gt-react";
+ import { m, type MessageResolver } from "../i18n/messages";
+@@ -643,8 +646,11 @@ function OpenCommandPaletteDialog(props: {
+   }
+   const [browseGeneration, setBrowseGeneration] = useState(0);
+   const [browseNavigation] = useState(createBrowseNavigationCoordinator);
++  const [workspaceTarget] = useState(() =>
++    props.openIntent?.kind === "add-project" ? props.openIntent.workspace : undefined,
++  );
+   const [addProjectEnvironmentId, setAddProjectEnvironmentId] = useState<EnvironmentId | null>(
+-    null,
++    workspaceTarget?.environmentId ?? null,
+   );
+   const [isPickingProjectFolder, setIsPickingProjectFolder] = useState(false);
+   const [addProjectCloneFlow, setAddProjectCloneFlow] = useState<AddProjectCloneFlow | null>(null);
+@@ -710,6 +716,7 @@ function OpenCommandPaletteDialog(props: {
+       addProjectDraftId === null
+         ? undefined
+         : useComposerDraftStore.getState().getDraftSession(addProjectDraftId)?.group;
++    if (workspaceTarget) return handleNewThread(projectRef, { freshTab: true });
+     return group ? handleNewThread(projectRef, { group }) : handleNewThread(projectRef);
+   };
+   const openSyncedProject = async (
+@@ -718,6 +725,7 @@ function OpenCommandPaletteDialog(props: {
+     projectOpen: ReturnType<typeof captureProjectOpen>,
+   ): Promise<void> => {
+     if (!projectOpen.isCurrent()) return;
++    if (workspaceTarget) assignNewProject(workspaceTarget, projectRef);
+     if (project !== null && (await moveDraftToAddedProject(project, projectOpen.pathname))) return;
+     if (router.latestLocation.pathname === projectOpen.pathname) {
+       await openProjectNewThread(projectRef);
+@@ -750,9 +758,14 @@ function OpenCommandPaletteDialog(props: {
+     defaultProjectRef,
+     handleNewThread,
+   });
++  const [aliases] = useProjectNames();
+   const projectPickerEntries = buildSidebarProjectPickerEntries({
+     groups: pickableProjectGroups(projectGroups),
+     preferredProjectRef: contextualProjectRef,
++  }).map((entry) => {
++    const { targetProject } = entry;
++    const alias = aliases[projectKey(targetProject.environmentId, targetProject.id)];
++    return alias ? { ...entry, group: { ...entry.group, displayName: alias } } : entry;
+   });
+   const pickerProjects = projectPickerEntries.map(({ group, targetProject }) => ({
+     ...targetProject,
+@@ -794,7 +807,11 @@ function OpenCommandPaletteDialog(props: {
+   };
+   const addProjectEnvironmentOptions = (() => {
+     const options = environments
+-      .filter((environment) => canCreateProjectInEnvironment(environment.connection.phase))
++      .filter(
++        (environment) =>
++          (!workspaceTarget || environment.environmentId === workspaceTarget.environmentId) &&
++          canCreateProjectInEnvironment(environment.connection.phase),
++      )
+       .map((environment): AddProjectEnvironmentOption => {
+         const isPrimary = environment.entry.target._tag === "PrimaryConnectionTarget";
+         return {
+@@ -2341,11 +2358,18 @@ function OpenCommandPaletteDialog(props: {
+     if (existing) {
+       // Adding an archived project's folder again brings the project back.
+       if (existing.archivedAt != null) {
+-        void updateProject({
++        const result = await updateProject({
+           environmentId: existing.environmentId,
+           input: { projectId: existing.id, archived: false },
+-        }).then((result) => reportProjectFailure(gt`Failed to unarchive project`, result));
++        });
++        if (result._tag !== "Success") {
++          reportProjectFailure(gt`Failed to unarchive project`, result);
++          return;
++        }
+       }
++      const addedRef = scopeProjectRef(existing.environmentId, existing.id);
++      if (workspaceTarget) assignNewProject(workspaceTarget, addedRef);
++      else if (isElectron) revealLocalProject(addedRef);
+       if (await moveDraftToAddedProject(existing, router.latestLocation.pathname)) {
+         closeProjectView();
+         return;
+diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
+index 2ed4e087211d91566967532d9c0a6144a43e8256..f4c6472eb4e9c59a58481223e726dc885477ed3c 100644
+--- a/apps/web/src/components/Sidebar.tsx
++++ b/apps/web/src/components/Sidebar.tsx
+@@ -1,3 +1,5 @@
++import { useCN } from "./workspaces/groups";
++import { WorkspaceNav } from "./workspaces/WorkspaceNav";
+ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+ import { msg, T, useGT, useMessages, plural, part } from "gt-react";
+ import { m } from "../i18n/messages";
+@@ -79,7 +81,7 @@ import {
+ } from "@t3tools/contracts";
+ import { resolveListedAncestorThreadRef } from "@t3tools/client-runtime/state/threads";
+ 
+-import { ChevronDownIcon, PlusIcon } from "lucide-react";
++import { ArrowLeft, ChevronDownIcon, PlusIcon } from "lucide-react";
+ import {
+   memo,
+   useEffect,
+@@ -967,7 +969,26 @@ function readRouteThreadKey(router: AnyRouter): string | null {
+ }
+ 
+ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReveal }) {
++  const [history, setHistory] = useState(false);
++  const { isMobile } = useSidebarMobile();
++  if (!isElectron || isMobile || history)
++    return <ThreadList routeReveal={routeReveal} onBack={() => setHistory(false)} />;
++  return (
++    <SidebarFolderDrop>
++      <SidebarChromeHeader isElectron={isElectron} />
++      <WorkspaceNav onHistory={() => setHistory(true)} footer={<SidebarChromeFooter />} />
++    </SidebarFolderDrop>
++  );
++}
++function ThreadList({
++  routeReveal,
++  onBack,
++}: {
++  routeReveal: SidebarRouteReveal;
++  onBack: () => void;
++}) {
+   const gt = useGT();
++  const cnLocale = useCN();
+   const messages = useMessages();
+   const {
+     projects,
+@@ -3504,6 +3525,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+   return (
+     <SidebarFolderDrop>
+       <SidebarChromeHeader isElectron={isElectron} />
++      {isElectron && !isMobile && (
++        <button className="ws-back" onClick={onBack}>
++          <ArrowLeft size={14} />
++          {cnLocale ? "返回工作区" : "Back to workspaces"}
++        </button>
++      )}
+       <SidebarContent
+         ref={sidebarContentRef}
+         className="min-h-full"
+diff --git a/apps/web/src/components/chat/ChatHeader.tsx b/apps/web/src/components/chat/ChatHeader.tsx
+index c1f1adfd63636d2171df878bbc354ec5304c7d69..bd9e7fd094e923239af5ca3ab3f5b598812bf00c 100644
+--- a/apps/web/src/components/chat/ChatHeader.tsx
++++ b/apps/web/src/components/chat/ChatHeader.tsx
+@@ -16,7 +16,10 @@ import {
+   squashAtomCommandFailure,
+ } from "@t3tools/client-runtime/state/runtime";
+ import { T, useGT, Var } from "gt-react";
+-import { ChevronDownIcon } from "lucide-react";
++import { hasDefaultScratchName, useProjectNames } from "../workspaces/groups";
++import { projectKey } from "../workspaces/workspace";
++import { WorkspacePath } from "../workspaces/WorkspacePath";
++import { Ellipsis, ChevronDownIcon } from "lucide-react";
+ import {
+   memo,
+   useEffect,
+@@ -55,6 +58,7 @@ import { GuestShareIndicator } from "./GuestShareControls";
+ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+ 
+ interface ChatHeaderProps {
++  projectPathOnly?: boolean;
+   activeThreadEnvironmentId: EnvironmentId;
+   activeThreadId: ThreadId;
+   activeThreadTitle: string;
+@@ -81,6 +85,7 @@ function resolveRenameCommit(input: {
+ }
+ 
+ export const ChatHeader = memo(function ChatHeader({
++  projectPathOnly = false,
+   activeThreadEnvironmentId,
+   activeThreadId,
+   activeThreadTitle,
+@@ -97,11 +102,18 @@ export const ChatHeader = memo(function ChatHeader({
+   const gt = useGT();
+   const projects = useProjects();
+   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
+-  const activeProjectName = activeProject
+-    ? activeProject.isScratch
+-      ? gt`No project`
+-      : resolveProjectDisplayTitle(activeProject, projects, projectGroupingSettings)
+-    : undefined;
++  const [projectNames] = useProjectNames();
++  const alias =
++    projectPathOnly && activeProject
++      ? projectNames[projectKey(activeProject.environmentId, activeProject.id)]
++      : undefined;
++  const activeProjectName =
++    alias ??
++    (activeProject
++      ? hasDefaultScratchName(activeProject)
++        ? gt`No project`
++        : resolveProjectDisplayTitle(activeProject, projects, projectGroupingSettings)
++      : undefined);
+   const activeProjectCwd = activeProject?.workspaceRoot ?? null;
+   const interfaceFont = useClientSettings((settings) => settings.fontFamilySans);
+   const breadcrumbContainerRef = useRef<HTMLDivElement>(null);
+@@ -298,6 +310,9 @@ export const ChatHeader = memo(function ChatHeader({
+         ariaLabel={gt`Thread breadcrumb`}
+         className="flex-1 overflow-clip [overflow-clip-margin:2px]"
+       >
++        {projectPathOnly && activeProject && (
++          <WorkspacePath project={activeProject} threadId={activeThreadId} />
++        )}
+         {activeProject ? (
+           <>
+             <WorkspaceBreadcrumbItem className="shrink">
+@@ -332,9 +347,7 @@ export const ChatHeader = memo(function ChatHeader({
+                 </SharedTooltipTrigger>
+               )}
+             </WorkspaceBreadcrumbItem>
+-            <WorkspaceBreadcrumbSeparator>
+-              <WorkspaceBreadcrumbText>/</WorkspaceBreadcrumbText>
+-            </WorkspaceBreadcrumbSeparator>
++            {(!projectPathOnly || parentThreadLink) && <WorkspaceBreadcrumbSeparator />}
+           </>
+         ) : null}
+         {parentThreadLink ? (
+@@ -364,9 +377,11 @@ export const ChatHeader = memo(function ChatHeader({
+                 ) : null}
+               </SharedTooltipTrigger>
+             </WorkspaceBreadcrumbItem>
+-            <WorkspaceBreadcrumbSeparator>
+-              <WorkspaceBreadcrumbText>/</WorkspaceBreadcrumbText>
+-            </WorkspaceBreadcrumbSeparator>
++            {!projectPathOnly && (
++              <WorkspaceBreadcrumbSeparator>
++                <WorkspaceBreadcrumbText>/</WorkspaceBreadcrumbText>
++              </WorkspaceBreadcrumbSeparator>
++            )}
+           </>
+         ) : null}
+         <WorkspaceBreadcrumbItem current className="min-w-10 flex-1">
+@@ -391,6 +406,20 @@ export const ChatHeader = memo(function ChatHeader({
+               onFocus={(event) => event.currentTarget.select()}
+               onKeyDown={handleRenameKeyDown}
+             />
++          ) : projectPathOnly ? (
++            isServerThread ? (
++              <button
++                type="button"
++                ref={titleButtonRef}
++                aria-label={gt`Thread actions for ${{ title: activeThreadTitle }}`}
++                aria-haspopup="menu"
++                onClick={openMenuFromTitle}
++                className="ws-icon"
++                title={activeThreadTitle}
++              >
++                <Ellipsis size={15} />
++              </button>
++            ) : null
+           ) : isServerThread ? (
+             <SharedTooltipTrigger
+               render={
+diff --git a/apps/web/src/components/chat/useComposerSend.ts b/apps/web/src/components/chat/useComposerSend.ts
+index 6fde79abf0ac3851452c705746d35768d4aa1446..0e00ded64cfd2abd2e61abb7707a785171cd30d5 100644
+--- a/apps/web/src/components/chat/useComposerSend.ts
++++ b/apps/web/src/components/chat/useComposerSend.ts
+@@ -1,3 +1,6 @@
++import { isElectron } from "../../env";
++import { agentLaunchTitle } from "./agentLaunchTitle";
++import { draftName, nameDraft } from "../workspaces/agentNames";
+ import * as Equal from "effect/Equal";
+ import { msg } from "gt-react";
+ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+@@ -1540,7 +1543,11 @@ export function useComposerSend(input: ComposerSendInput) {
+       composerRef.current?.resetCursorState();
+     }
+ 
+-    const title = deriveComposerSendTitle(sendSnapshot);
++    const { title, generation } = agentLaunchTitle(
++      sendSnapshot,
++      isElectron,
++      isLocalDraftThread ? draftName(draftId) : undefined,
++    );
+     const threadCreateModelSelection = createModelSelection(
+       ctxSelectedModelSelection.instanceId,
+       ctxSelectedModel || activeProjectDefaultModelSelection?.model || DEFAULT_MODEL,
+@@ -1672,7 +1679,7 @@ export function useComposerSend(input: ComposerSendInput) {
+             }),
+           },
+           modelSelection: ctxSelectedModelSelection,
+-          titleSeed: title,
++          ...generation,
+           runtimeMode,
+           interactionMode: DEFAULT_INTERACTION_MODE,
+           dispatchMode: turnDispatchMode,
+@@ -1709,6 +1716,7 @@ export function useComposerSend(input: ComposerSendInput) {
+         failure = startResult;
+       } else {
+         turnStartSucceeded = true;
++        if (isLocalDraftThread && draftId && draftName(draftId) === title) nameDraft(draftId, null);
+         if (isSkillReloadCommand(trimmed)) {
+           void refreshProviders({
+             environmentId,
+diff --git a/apps/web/src/components/chat/useMultipleModelSend.ts b/apps/web/src/components/chat/useMultipleModelSend.ts
+index d0fc3102b4000f87feedaf5bf8d37c8237e4cac8..4ff1f2b13e3324cc8b3dfda3ec6f9939df5626b3 100644
+--- a/apps/web/src/components/chat/useMultipleModelSend.ts
++++ b/apps/web/src/components/chat/useMultipleModelSend.ts
+@@ -1,3 +1,6 @@
++import { isElectron } from "../../env";
++import { agentLaunchTitle } from "./agentLaunchTitle";
++import { draftName } from "../workspaces/agentNames";
+ import { msg, plural, part } from "gt-react";
+ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+ import { m } from "~/i18n/messages";
+@@ -32,7 +35,6 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
+ import {
+   boundAttachmentIds,
+   type ComposerSendSnapshot,
+-  deriveComposerSendTitle,
+   type makeThreadErrorSetter,
+   withMessageContext,
+ } from "../ChatView.logic";
+@@ -141,7 +143,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
+       const context = buildOutgoingMessageContext(
+         boundAttachmentIds(attachments, attachmentsSnapshot),
+       );
+-      const title = deriveComposerSendTitle(sendSnapshot);
++      const { title, generation } = agentLaunchTitle(sendSnapshot, isElectron, draftName(draftId));
+       clearComposerDraftContent(composerDraftTarget);
+       if (currentRouteThreadKeyRef.current === routeThreadKey) {
+         promptRef.current = "";
+@@ -192,7 +194,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
+                     }),
+                   },
+                   modelSelection: target.selection,
+-                  titleSeed: title,
++                  ...generation,
+                   runtimeMode,
+                   interactionMode: DEFAULT_INTERACTION_MODE,
+                   bootstrap: {
+diff --git a/apps/web/src/components/settings/ProjectSettingsPanel.browser.test.tsx b/apps/web/src/components/settings/ProjectSettingsPanel.browser.test.tsx
+index 72aa201074585a3c339aa06fa4355ab9095dc03d..a845a44cf9ead3cb952d07e98f68e5916a289e9c 100644
+--- a/apps/web/src/components/settings/ProjectSettingsPanel.browser.test.tsx
++++ b/apps/web/src/components/settings/ProjectSettingsPanel.browser.test.tsx
+@@ -362,6 +362,17 @@ describe("project settings permissions", () => {
+     expect(state.update).not.toHaveBeenCalled();
+   });
+ 
++  it("shows all checkout paths and cancels a group rename before any write", async () => {
++    setup();
++    state.confirm.mockResolvedValueOnce(false);
++    await using screen = await mountPanel();
++    await rename(screen, "Cancelled");
++    expect(state.confirm).toHaveBeenCalledWith(expect.stringContaining("/work/primary"));
++    expect(state.confirm).toHaveBeenCalledWith(expect.stringContaining("/work/remote"));
++    expect(state.update).not.toHaveBeenCalled();
++    expect(nameInput(screen).value).not.toBe("Cancelled");
++  });
++
+   it("renames every member when all have project access without settings access", async () => {
+     setup();
+     await using screen = await mountPanel();
+diff --git a/apps/web/src/components/settings/ProjectSettingsPanel.tsx b/apps/web/src/components/settings/ProjectSettingsPanel.tsx
+index bce7d0c707770c95cfeb057b687fde7b15652c54..89b333772ee9ceeb9ecfcd7bf4985478cc20fead 100644
+--- a/apps/web/src/components/settings/ProjectSettingsPanel.tsx
++++ b/apps/web/src/components/settings/ProjectSettingsPanel.tsx
+@@ -1,3 +1,4 @@
++import { useCN } from "../workspaces/groups";
+ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+ import { useComposerMenuState } from "../chat/useComposerMenuState";
+ import { m as resolveMessage } from "../../i18n/messages";
+@@ -320,6 +321,30 @@ function ProjectDetail({
+     setIsOrganizing(false);
+   };
+ 
++  const cn = useCN();
++  const confirmRename = async (title: string) => {
++    if (group.memberProjects.length < 2) return true;
++    const api = readLocalApi();
++    if (!api) return false;
++    const names = group.memberProjects
++      .map(
++        (member) =>
++          (member.environmentLabel ?? member.environmentId) +
++          " · " +
++          member.workspaceRoot +
++          " (" +
++          member.title +
++          ")",
++      )
++      .join("\n");
++    const message = cn
++      ? "将以下项目统一改名为「" + title + "」？逐个保存，中途失败时已更改的名称会保留。"
++      : "Rename these checkouts to “" +
++        title +
++        "”? Earlier changes are kept if a later save fails.";
++    const result = await settlePromise(() => api.dialogs.confirm(message + "\n\n" + names));
++    return result._tag === "Success" && result.value;
++  };
+   const renameGroup = async (input: HTMLInputElement, wasEdited: boolean) => {
+     const title = input.value.trim();
+     if (!title) {
+@@ -328,6 +353,10 @@ function ProjectDetail({
+       return;
+     }
+     if (!projectGroupTitleNeedsUpdate(group.memberProjects, title, wasEdited)) return;
++    if (canEditGroup && !(await confirmRename(title))) {
++      input.value = group.displayName;
++      return;
++    }
+     await updateAllMembers({ title }, gt`Failed to rename project`);
+   };
+ 
+@@ -569,12 +598,13 @@ function ProjectDetail({
+                 <SettingResetButton
+                   ariaLabel={gt`Reset project name to default`}
+                   disabled={!canEditGroup}
+-                  onClick={() =>
+-                    void updateAllMembers(
+-                      { title: SCRATCH_PROJECT_TITLE },
+-                      gt`Failed to rename project`,
+-                    )
+-                  }
++                  onClick={async () => {
++                    if (await confirmRename(SCRATCH_PROJECT_TITLE))
++                      await updateAllMembers(
++                        { title: SCRATCH_PROJECT_TITLE },
++                        gt`Failed to rename project`,
++                      );
++                  }}
+                 />
+               ) : null
+             }
+diff --git a/apps/web/src/components/ui/sidebar.tsx b/apps/web/src/components/ui/sidebar.tsx
+index 1855905ec3e6e3325570cd16f404c6106c5d8050..7ff43e7884d7c6a2f5a5c8a66dae4231861fbfd7 100644
+--- a/apps/web/src/components/ui/sidebar.tsx
++++ b/apps/web/src/components/ui/sidebar.tsx
+@@ -123,7 +123,7 @@ function useMobileSidebarSheetMounted() {
+ }
+ 
+ // The `max-md` breakpoint, also read when a shortcut fires.
+-const SIDEBAR_MOBILE_QUERY = "(max-width: 767px)";
++export const SIDEBAR_MOBILE_QUERY = "(max-width: 767px)";
+ 
+ function isMobileViewport(): boolean {
+   return typeof window !== "undefined" && window.matchMedia(SIDEBAR_MOBILE_QUERY).matches;
+diff --git a/apps/web/src/composerDraftStore.ts b/apps/web/src/composerDraftStore.ts
+index eda74bc67d329c7ac2dcf8dca4612e251fb91016..662b36f4aa130f76d599a3be3ebc75712c7d2c19 100644
+--- a/apps/web/src/composerDraftStore.ts
++++ b/apps/web/src/composerDraftStore.ts
+@@ -1,3 +1,4 @@
++import { savedDraftNames } from "./components/workspaces/agentNames";
+ import {
+   composerFileAttachmentMimeType,
+   composerImageDedupKey,
+@@ -2481,11 +2482,13 @@ export function partializeComposerDraftStoreState(
+   const mappedDraftKeys = new Set(
+     Object.values(state.logicalProjectDraftThreadKeyByLogicalProjectKey),
+   );
++  const namedDrafts = savedDraftNames();
+   const keptSessionKeys = new Set(
+     Object.entries(state.draftThreadsByThreadKey)
+       .filter(
+         ([threadKey, draftThread]) =>
+           mappedDraftKeys.has(threadKey) ||
++          !!namedDrafts[threadKey] ||
+           isDraftThreadPromoting(draftThread) ||
+           composerDraftHasUserContent(state.draftsByThreadKey[threadKey]) ||
+           draftThreadHasOpenPreview(draftThread),
+@@ -3103,7 +3106,8 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
+               !composerDraftHasUserContent(
+                 state.draftsByThreadKey[previousThreadKeyForLogicalProject],
+               ) &&
+-              !draftThreadHasOpenPreview(previousDraftThread)
++              !draftThreadHasOpenPreview(previousDraftThread) &&
++              !savedDraftNames()[previousThreadKeyForLogicalProject]
+             ) {
+               delete nextDraftThreadsByThreadKey[previousThreadKeyForLogicalProject];
+               if (state.draftsByThreadKey[previousThreadKeyForLogicalProject] !== undefined) {
+diff --git a/apps/web/src/hooks/useHandleNewThread.test.ts b/apps/web/src/hooks/useHandleNewThread.test.ts
+index 96c74e59065327e3d980199e196911a48396cffe..783865727d582880b5b866671bef3a134c3f4863 100644
+--- a/apps/web/src/hooks/useHandleNewThread.test.ts
++++ b/apps/web/src/hooks/useHandleNewThread.test.ts
+@@ -329,6 +329,22 @@ describe.each([
+ });
+ 
+ describe("useNewThreadHandler", () => {
++  it("opens an independent tab on the chosen host even when another draft is empty", async () => {
++    testState.reset(null);
++    testState.openEmptyDraft("draft-open");
++    const opened = await useNewThreadHandler()(
++      { environmentId: "environment-ssh", projectId: "project-remote" } as never,
++      { freshTab: true },
++    );
++    expect(opened?.draftId).not.toBe("draft-open");
++    expect(testState.draftStore.setLogicalProjectDraftThreadId).toHaveBeenCalledWith(
++      "remote-project",
++      expect.anything(),
++      opened?.draftId,
++      expect.objectContaining({ environmentSelection: "manual" }),
++    );
++  });
++
+   it("seeds the prompt into the empty draft that is already open", async () => {
+     testState.reset(null);
+     testState.openEmptyDraft("draft-open");
+diff --git a/apps/web/src/hooks/useHandleNewThread.ts b/apps/web/src/hooks/useHandleNewThread.ts
+index 76cb8494838b546f8e0777d1004e8d4a0b7d4534..b698a1871c2793aa9317d5da2405a564a917d3f0 100644
+--- a/apps/web/src/hooks/useHandleNewThread.ts
++++ b/apps/web/src/hooks/useHandleNewThread.ts
+@@ -112,6 +112,8 @@ export function createNewThreadHandler(router: AnyRouter) {
+       envMode?: DraftThreadEnvMode;
+       startFromOrigin?: boolean;
+       replace?: boolean;
++      /** A project tab has its own draft, even if another is empty. */
++      freshTab?: boolean;
+       /** Composer text for the draft, set before it shows. A draft with user text keeps it. */
+       prompt?: string;
+       /**
+@@ -274,7 +276,9 @@ export function createNewThreadHandler(router: AnyRouter) {
+     const hasEnvModeOption = options?.envMode !== undefined;
+     const hasStartFromOriginOption = options?.startFromOrigin !== undefined;
+     const group = options?.group;
+-    const storedDraftThread = getDraftSessionByLogicalProjectKey(logicalProjectKey, group?.id);
++    const storedDraftThread = options?.freshTab
++      ? null
++      : getDraftSessionByLogicalProjectKey(logicalProjectKey, group?.id);
+     const storedDraftThreadRef = storedDraftThread
+       ? scopeThreadRef(storedDraftThread.environmentId, storedDraftThread.threadId)
+       : null;
+@@ -378,6 +382,7 @@ export function createNewThreadHandler(router: AnyRouter) {
+     }
+ 
+     if (
++      !options?.freshTab &&
+       latestActiveDraftThread &&
+       currentRouteTarget?.kind === "draft" &&
+       latestActiveDraftThread.logicalProjectKey === logicalProjectKey &&
+@@ -417,6 +422,7 @@ export function createNewThreadHandler(router: AnyRouter) {
+       setLogicalProjectDraftThreadId(logicalProjectKey, projectRef, draftId, {
+         threadId,
+         createdAt,
++        ...(options?.freshTab ? { environmentSelection: "manual" as const } : {}),
+         branch: options?.branch ?? null,
+         worktreePath: options?.worktreePath ?? null,
+         envMode: initialEnvMode,
+diff --git a/apps/web/src/hooks/useLocalStorage.ts b/apps/web/src/hooks/useLocalStorage.ts
+index 6d3834286c7485a7998b44504f8a57fe79aef707..91f94b7d21acc6ffe9bd7b884e87f5b1bf6733d7 100644
+--- a/apps/web/src/hooks/useLocalStorage.ts
++++ b/apps/web/src/hooks/useLocalStorage.ts
+@@ -157,7 +157,7 @@ export function writeLocalStorageValue<T, E>(
+   value: T | ((val: T) => T),
+   initialValue: T,
+   schema: Schema.Codec<T, E>,
+-): void {
++): boolean {
+   try {
+     let valueToStore: T;
+     if (typeof value === "function") {
+@@ -166,6 +166,7 @@ export function writeLocalStorageValue<T, E>(
+       try {
+         currentValue = getLocalStorageItem(key, schema) ?? initialValue;
+       } catch (error) {
++        if (key.startsWith("t3code:workspace-")) throw error;
+         console.error("[LOCALSTORAGE] Could not read stored value.", error);
+       }
+       try {
+@@ -186,8 +187,13 @@ export function writeLocalStorageValue<T, E>(
+       setLocalStorageItem(key, valueToStore, schema);
+     }
+     dispatchLocalStorageChange(key);
++    return true;
+   } catch (error) {
+     console.error("[LOCALSTORAGE] Could not update stored value.", error);
++    if (key.startsWith("t3code:workspace-") && typeof window !== "undefined") {
++      window.dispatchEvent(new Event("t3code:workspace-save-error"));
++    }
++    return false;
+   }
+ }
+ 
+diff --git a/apps/web/src/routes/_chat.index.tsx b/apps/web/src/routes/_chat.index.tsx
+index ad6961f9126399b45e09accdb61c2700cd5c7152..c2608fc219d0bea92decf22a002864b158717cb5 100644
+--- a/apps/web/src/routes/_chat.index.tsx
++++ b/apps/web/src/routes/_chat.index.tsx
+@@ -1,10 +1,11 @@
+ import { workspaceAreaProps } from "../lib/workspaceFocus";
+ import { RefreshIcon } from "~/components/ui/refresh-icon";
+ import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+-import { createFileRoute, useRouter } from "@tanstack/react-router";
++import { useLocation, createFileRoute, useRouter } from "@tanstack/react-router";
+ import { T, useGT } from "gt-react";
+ import { useEffect, useEffectEvent, useRef, useState } from "react";
+ 
++import { useCN } from "../components/workspaces/groups";
+ import { isElectron } from "../env";
+ import { NoProjectsHero } from "../components/NoProjectsHero";
+ import { sortScopedProjectsForSidebar } from "../components/Sidebar.logic";
+@@ -24,6 +25,8 @@ import { useEnvironments } from "../state/environments";
+ 
+ function ChatIndexRouteView() {
+   const { authGateState } = Route.useRouteContext();
++  const isWorkspace = useLocation({ select: (location) => location.hash === "workspace" });
++  const cn = useCN();
+   const { environments, isReady } = useEnvironments();
+ 
+   if (authGateState.status === "hosted-static") {
+@@ -31,6 +34,19 @@ function ChatIndexRouteView() {
+     if (environments.length === 0) return <HostedEmptyState />;
+   }
+ 
++  if (isElectron && isWorkspace)
++    return (
++      <SidebarInset role="main" className="h-dvh min-h-0">
++        <WorkspacePageHeader electron />
++        <Empty className="flex-1">
++          <EmptyHeader>
++            <EmptyDescription>
++              {cn ? "从侧栏选择一个项目或 Agent" : "Select a project or agent in the sidebar"}
++            </EmptyDescription>
++          </EmptyHeader>
++        </Empty>
++      </SidebarInset>
++    );
+   return <IndexDraftLanding />;
+ }
+ 

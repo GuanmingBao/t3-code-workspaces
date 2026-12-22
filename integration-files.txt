@@ -1,0 +1,17 @@
+apps/web/src/commandPaletteBus.ts
+apps/web/src/components/ChatView.logic.test.ts
+apps/web/src/components/ChatView.tsx
+apps/web/src/components/CommandPalette.logic.ts
+apps/web/src/components/CommandPalette.tsx
+apps/web/src/components/Sidebar.tsx
+apps/web/src/components/chat/ChatHeader.tsx
+apps/web/src/components/chat/useComposerSend.ts
+apps/web/src/components/chat/useMultipleModelSend.ts
+apps/web/src/components/settings/ProjectSettingsPanel.browser.test.tsx
+apps/web/src/components/settings/ProjectSettingsPanel.tsx
+apps/web/src/components/ui/sidebar.tsx
+apps/web/src/composerDraftStore.ts
+apps/web/src/hooks/useHandleNewThread.test.ts
+apps/web/src/hooks/useHandleNewThread.ts
+apps/web/src/hooks/useLocalStorage.ts
+apps/web/src/routes/_chat.index.tsx
