@@ -126,7 +126,7 @@ export function AgentTabs(props: { project: ScopedProjectRef; id: ThreadId; titl
 
 function ProjectTabs({
   project,
-  id,
+  id: routeId,
   title,
 }: {
   project: ScopedProjectRef;
@@ -167,7 +167,10 @@ function ProjectTabs({
   const [preview, setPreview] = useState<{ item: Session; title: string } | null>(null);
   const router = useRouter();
   const motion = useReorderMotion();
-  const { sessions, stats, sideChats, tabs: book } = useSessions();
+  const { sessions, stats, sideChats, subagentOwners, tabs: book } = useSessions();
+  // A direct link can display a child while its parent owns the project tab.
+  const owners = subagentOwners.get(scopedProjectKey(project));
+  const id = owners?.get(routeId) ?? routeId;
   const threadActions = useThreadActions();
   const action = useTabAction(project.environmentId, threadActions);
   const agentIcon = useAgentIcon(project.environmentId);
@@ -237,7 +240,7 @@ function ProjectTabs({
         capture
           ? threadTraversalDirectionFromCommand(candidate) !== null
           : threadJumpIndexFromCommand(candidate) !== null,
-      readContext: () => threadShortcutContext(scopeThreadRef(project.environmentId, id)),
+      readContext: () => threadShortcutContext(scopeThreadRef(project.environmentId, routeId)),
     });
     const direction = threadTraversalDirectionFromCommand(command);
     const index = threadJumpIndexFromCommand(command ?? "");
@@ -254,7 +257,7 @@ function ProjectTabs({
     if (!item || blockConfirmationShortcut(e)) return;
     e.preventDefault();
     e.stopPropagation();
-    if (item.id !== id) void open(item);
+    if (item.id !== routeId) void open(item);
   });
   useEffect(() => {
     const capture = (e: KeyboardEvent) => handleTabKey(e, true);
@@ -266,12 +269,13 @@ function ProjectTabs({
       window.removeEventListener("keydown", bubble);
     };
   }, [handleTabKey]);
+  const isChild = (slot: string) => environmentSides?.has(slot) || owners?.has(slot);
   const rememberSelection = useStableCallback(() =>
     editTabs(key, (prev, _, hidden) => ({
       active: id,
-      // Only drop confirmed side-chat slots. Unloaded older threads must keep their order.
-      ids: projectTabIds(prev, hidden, group, id).filter((slot) => !environmentSides?.has(slot)),
-      hidden: hidden.filter((slot) => slot !== id && !environmentSides?.has(slot)),
+      // Only drop confirmed child slots. Unloaded older threads must keep their order.
+      ids: projectTabIds(prev, hidden, group, id).filter((slot) => !isChild(slot)),
+      hidden: hidden.filter((slot) => slot !== id && !isChild(slot)),
     })),
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Record external route changes from links and native history in the persisted tab order.
@@ -417,7 +421,7 @@ function ProjectTabs({
                   }}
                   onClick={(e) => {
                     if (e.detail > 0) e.currentTarget.dataset.quietFocus = "";
-                    if (!active) void open(item);
+                    if (item.id !== routeId) void open(item);
                   }}
                 >
                   {agentIcon(item)}
