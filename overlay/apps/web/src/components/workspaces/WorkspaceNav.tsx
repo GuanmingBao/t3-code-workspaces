@@ -157,7 +157,7 @@ export function WorkspaceNav({ onHistory, footer }: { onHistory: () => void; foo
     ? projects.find((p) => projectKey(p.environmentId, p.id) === iconKey)
     : null;
   const [history, setHistory] = useState<"all" | "completed" | null>(null);
-  const { sessions, allSessions, stats, sideChats, tabs } = useSessions();
+  const { sessions, allSessions, stats, sideChats, subagentOwners, tabs } = useSessions();
   const open = useOpenSession();
   const start = useNewThreadHandler();
   const { selected, agent, project } = useSelection();
@@ -267,7 +267,7 @@ export function WorkspaceNav({ onHistory, footer }: { onHistory: () => void; foo
     const parent = side?.shell?.lineage.parentThreadId;
     if (parent && sessions.get(key)?.has(parent)) return side;
     return (
-      sessions.get(key)?.get(active) ??
+      sessions.get(key)?.get(subagentOwners.get(key)?.get(active) ?? active) ??
       rows.find((s) => s.shell && !s.shell.settledAt && !s.shell.snoozedUntil) ??
       rows[0]
     );

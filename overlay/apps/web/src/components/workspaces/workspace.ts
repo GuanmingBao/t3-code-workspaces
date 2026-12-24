@@ -100,6 +100,7 @@ export function useSessions() {
       title: names[id] ?? (cn ? "新 Agent " : "New agent ") + n,
     });
   }
+  const subagents: EnvironmentThreadShell[] = [];
   const sideChats = new Map<EnvironmentId, Map<string, Session>>();
   for (const live of threads) {
     if (live.archivedAt != null) continue;
@@ -129,6 +130,7 @@ export function useSessions() {
       lastVisitedAt !== undefined && lastVisitedAt !== thread.lastVisitedAt
         ? { ...thread, lastVisitedAt }
         : thread;
+    if (t.lineage.relationshipToParent === "subagent") subagents.push(t);
     const key = projectKey(t.environmentId, t.projectId);
     const sentAt = sending?.key === threadKey ? sending.startedAt : undefined;
     const status = agentStatus(t, !!sentAt);
@@ -151,6 +153,36 @@ export function useSessions() {
             : t.updatedAt,
     });
   }
+  // Resolve against the full snapshot before removing any rows. Child approvals
+  // already roll up to the parent, and a child may arrive before its parent.
+  const subagentOwners = new Map<string, Map<string, ThreadId>>();
+  for (const child of subagents) {
+    const key = projectKey(child.environmentId, child.projectId);
+    const group = index.get(key);
+    const completed = index.get(completedKey(child.environmentId));
+    const seen = new Set<ThreadId>();
+    let owner = child;
+    while (owner.lineage.relationshipToParent === "subagent") {
+      seen.add(owner.id);
+      const id = owner.lineage.parentThreadId;
+      if (!id || seen.has(id)) break;
+      const parent = group?.get(id)?.shell ?? completed?.get(id)?.shell;
+      if (!parent || parent.projectId !== child.projectId) break;
+      owner = parent;
+    }
+    // Keep broken chains reachable. A regular fork is a valid owner in its own right.
+    if (owner.lineage.relationshipToParent === "subagent" || tabs[key]?.hidden?.includes(owner.id))
+      continue;
+    let owners = subagentOwners.get(key);
+    if (!owners) subagentOwners.set(key, (owners = new Map()));
+    owners.set(child.id, owner.id);
+  }
+  for (const child of subagents) {
+    const key = projectKey(child.environmentId, child.projectId);
+    if (!subagentOwners.get(key)?.has(child.id)) continue;
+    index.get(key)?.delete(child.id);
+    index.get(completedKey(child.environmentId))?.delete(child.id);
+  }
   // History keeps the complete index. Project navigation and counts share the visible rows.
   const sessions = new Map(index);
   const stats = new Map<string, Record<AgentStatus, Session[]>>();
@@ -171,7 +203,7 @@ export function useSessions() {
     for (const item of items.values()) if (item.status) totals[item.status].push(item);
     stats.set(key, totals);
   }
-  return { sessions, allSessions: index, stats, sideChats, tabs };
+  return { sessions, allSessions: index, stats, sideChats, subagentOwners, tabs };
 }
 
 export function useOpenSession() {

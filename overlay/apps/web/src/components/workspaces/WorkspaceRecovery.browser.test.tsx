@@ -62,6 +62,8 @@ import { applyLayout, decodeLayout, mergeLayout } from "./LayoutTransfer";
 import { WorkspaceEditor } from "./WorkspaceEditor";
 import { saveGroups, removeGroup } from "./groups";
 for (const scenario of [
+  "subagents",
+  "legacySubagent",
   "sideChats",
   "legacySideChat",
   "rename",
@@ -418,6 +420,33 @@ for (const scenario of [
       })),
     ];
     if (scenario === "scroll") vi.mocked(useQuietThreadShells).mockReturnValue(many);
+    if (scenario === "subagents" || scenario === "legacySubagent") {
+      const child = (id: string, parent: string) =>
+        makeThreadFixture({
+          id: ThreadId.make(id),
+          environmentId: a,
+          projectId: p,
+          title: id,
+          lineage: {
+            rootThreadId: threads[1]!.id,
+            parentThreadId: ThreadId.make(parent),
+            relationshipToParent: "subagent",
+          },
+        });
+      positions.push(a);
+      threads[1] = { ...threads[1]!, pendingSubagentRequest: "approval" };
+      threads.push(
+        { ...child("Nested", "Worker"), hasPendingApprovals: true },
+        { ...child("Worker", "t1"), pendingSubagentRequest: "approval" },
+        { ...child("Finished", "t1"), settledOverride: "settled" },
+        child("Missing parent", "t2"),
+      );
+      editTabs(key, () => ({
+        ids: ["Nested", "t0", "Worker", "t1", "not-loaded"],
+        active: "Nested",
+        hidden: ["Finished"],
+      }));
+    }
     if (scenario === "sideChats" || scenario === "legacySideChat") {
       const initialPanels = useRightPanelStore.getState();
       onTestFinished(() => {
@@ -454,7 +483,11 @@ for (const scenario of [
     const current = (i: number) =>
       registry ? <RegistryContext value={registry}>{show(i)}</RegistryContext> : show(i);
     await using screen = await render(
-      current(scenario === "legacySideChat" || scenario === "attention" ? 2 : 0),
+      current(
+        scenario === "legacySideChat" || scenario === "legacySubagent" || scenario === "attention"
+          ? 2
+          : 0,
+      ),
     );
     const nav = vi.spyOn(screen.router!, "navigate").mockResolvedValue(undefined);
     const row = (name: string) => screen.getByRole("button", { name, exact: true });
@@ -631,6 +664,32 @@ for (const scenario of [
       expect(menu.getByRole("menuitem").elements()).toHaveLength(1);
       expect(menu.getByRole("menuitem").element().textContent).toContain(statusTime(previous));
       await userEvent.keyboard("{Escape}");
+    }
+    if (scenario === "subagents") {
+      expect(
+        screen.container.querySelector(".ws-bar .ws-counts")?.getAttribute("aria-label"),
+      ).toContain("Needs you 1");
+      expect(
+        Array.from(screen.container.querySelectorAll(".ws-open"), (n) => n.textContent),
+      ).toEqual(["Refactor loader", "Review metrics", "Missing parent"]);
+      const saved = JSON.parse(localStorage.getItem("t3code:workspace-tabs:v1")!)[key];
+      expect(saved.ids).toEqual(["t0", "t1", "not-loaded", "Missing parent"]);
+      expect(saved.hidden).not.toContain("Finished");
+      expect(row("Completed").element().textContent).toContain("0");
+      // Following a direct link to the nested thread keeps its owner selected and clickable.
+      await screen.rerender(show(3));
+      const owner = screen.getByRole("button", { name: /^Review metrics/ });
+      expect(owner.element().getAttribute("aria-current")).toBe("page");
+      expect(screen.getByRole("button", { name: /^Nested/ }).query()).toBeNull();
+      await userEvent.click(owner);
+    }
+    if (scenario === "legacySubagent") await userEvent.click(row("demo-catalog").first());
+    if (scenario === "subagents" || scenario === "legacySubagent") {
+      expect(nav).toHaveBeenCalledExactlyOnceWith({
+        to: "/$environmentId/$threadId",
+        params: { environmentId: a, threadId: "t1" },
+      });
+      return;
     }
     if (scenario === "sideChats" || scenario === "legacySideChat") {
       const panel = (env: typeof a, parent: string) =>
